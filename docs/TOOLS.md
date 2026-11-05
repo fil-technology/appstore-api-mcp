@@ -709,6 +709,27 @@ you to create the record in the web UI. Same options as `bootstrap_ios_cicd`.
 
 ---
 
+## Retention Messaging (subscription cancellation flow)
+
+Messages/offers shown when a subscriber moves to cancel. ⚠️ **This is a separate,
+access-gated API** on `api.storekit.apple.com` (not the App Store Connect host).
+It needs the **Retention Messaging API entitlement** (apply at
+[developer.apple.com/contact/request/retention-messaging-api](https://developer.apple.com/contact/request/retention-messaging-api))
+and typically an **In-App Purchase key** (`RETENTION_*` env; otherwise the `ASC_*`
+key is reused). Every call takes the app's **`bundleId`**. Without access, Apple
+returns `404`. The real-time per-subscriber callback is **your own server**, not a tool here.
+
+- `retention_doctor(bundleId?)` — **start here**: checks key config and probes whether your account has access.
+- `retention_upload_message(bundleId, header, body, bulletPoints?, image?, …)` — create a message (header ≤66, body ≤144, ≤5 bullets ≤66; PENDING until App Review).
+- `retention_list_messages(bundleId)`, `retention_delete_message(bundleId, messageId)`
+- `retention_set_default_message(bundleId, productId, locale, messageId)` — "assign" a default per product+locale; `retention_get_default_message`, `retention_delete_default_message`
+- `retention_set_realtime_url(bundleId, url)` — register your real-time endpoint (prod needs Apple's performance test first); `retention_get_realtime_url`, `retention_delete_realtime_url`
+- `retention_request(bundleId, method, path, body?)` — escape hatch for any `/inApps/v1/messaging/*` endpoint (image upload, performance test, etc.)
+
+All retention tools take an optional `sandbox: true` to use `api.storekit-sandbox.apple.com`.
+
+---
+
 ## Rate limits
 
 App Store Connect allows ~3,500 requests/hour and returns `429` when exceeded.

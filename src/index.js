@@ -37,6 +37,7 @@ import {
 import { detectOverlappingOffers } from "./subscriptions.js";
 import { scanProject } from "./preflight-scan.js";
 import { evaluatePreflight, summarize, VERDICT } from "./preflight-rules.js";
+import { StoreKitClient, validateRetentionMessage, newMessageId } from "./storekit.js";
 
 const client = new AppStoreConnectClient({
   keyId: process.env.ASC_KEY_ID,
@@ -44,6 +45,18 @@ const client = new AppStoreConnectClient({
   privateKeyPath: process.env.ASC_PRIVATE_KEY_PATH,
   privateKey: process.env.ASC_PRIVATE_KEY,
   privateKeyBase64: process.env.ASC_PRIVATE_KEY_BASE64,
+});
+
+// Retention Messaging API (StoreKit host, access-gated). Uses a dedicated
+// RETENTION_* key when set, otherwise falls back to the ASC_* key material.
+// A per-app bundle id (JWT `bid` claim) is required on each call.
+const storekit = new StoreKitClient({
+  keyId: process.env.RETENTION_KEY_ID || process.env.ASC_KEY_ID,
+  issuerId: process.env.RETENTION_ISSUER_ID || process.env.ASC_ISSUER_ID,
+  privateKeyPath: process.env.RETENTION_PRIVATE_KEY_PATH || process.env.ASC_PRIVATE_KEY_PATH,
+  privateKey: process.env.RETENTION_PRIVATE_KEY || process.env.ASC_PRIVATE_KEY,
+  privateKeyBase64: process.env.RETENTION_PRIVATE_KEY_BASE64 || process.env.ASC_PRIVATE_KEY_BASE64,
+  bundleId: process.env.RETENTION_BUNDLE_ID,
 });
 
 const ok = (data) => ({
@@ -5854,6 +5867,224 @@ ${a.teamId ? `<key>teamID</key><string>${a.teamId}</string>\n` : ""}<key>uploadS
     run: async (a) => client.get(`/gameCenterChallenges/${a.id}`, { include: "versions" }),
   },
 
+  // ---- Retention Messaging API (StoreKit host; access-gated) ----
+  // NOTE: This is a SEPARATE API from the rest of this server — it runs on
+  // api.storekit.apple.com, needs the Retention Messaging API entitlement
+  // (apply at developer.apple.com/contact/request/retention-messaging-api),
+  // and typically an In-App Purchase key (set RETENTION_* env; otherwise the
+  // ASC_* key is reused). Every call needs the app's bundleId. Without access,
+  // Apple returns 404 "doesn't have access to this API".
+  {
+    name: "retention_doctor",
+    description:
+      "Check Retention Messaging API wiring: whether a key is configured and (if a bundleId is given) whether this account has access. Read-only. Use this first — it tells you if you still need the entitlement.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bundleId: { type: "string", description: "The app's bundle id (e.g. technology.fil.SpeakerMate)" },
+        sandbox: { type: "boolean", description: "Use the sandbox host" },
+      },
+    },
+    run: async (a) => {
+      const out = {
+        configured: storekit.configured(),
+        keySource: process.env.RETENTION_KEY_ID ? "RETENTION_* env" : "reusing ASC_* key",
+        bundleIdSource: a.bundleId ? "argument" : process.env.RETENTION_BUNDLE_ID ? "RETENTION_BUNDLE_ID env" : "none",
+      };
+      if (!out.configured) {
+        out.note = "No key configured. Set RETENTION_KEY_ID / RETENTION_ISSUER_ID / a .p8 (an In-App Purchase key), or the ASC_* key.";
+        return out;
+      }
+      const bundleId = a.bundleId || process.env.RETENTION_BUNDLE_ID;
+      if (!bundleId) {
+        out.note = "Pass bundleId to probe access (it goes in the JWT and scopes the call to one app).";
+        return out;
+      }
+      try {
+        await storekit.request("GET", "/inApps/v1/messaging/message", { bundleId, sandbox: a.sandbox });
+        out.access = "granted";
+        out.note = "Retention Messaging API reachable for this app.";
+      } catch (e) {
+        if (e.status === 404) {
+          out.access = "no-access";
+          out.note = "404 — this account hasn't been granted Retention Messaging API access yet. Apply at developer.apple.com/contact/request/retention-messaging-api.";
+        } else if (e.status === 401) {
+          out.access = "bad-key";
+          out.note = "401 — JWT rejected. The Retention Messaging API likely needs an In-App Purchase key (RETENTION_* env), not the standard ASC API key.";
+        } else {
+          out.access = "error";
+          out.error = e.message;
+        }
+      }
+      return out;
+    },
+  },
+  {
+    name: "retention_upload_message",
+    description:
+      "Create/upload a retention message shown in the subscription cancellation flow (text, optional image + up to 5 bullet points). header ≤66 chars, body ≤144, each bullet ≤66, image altText ≤150. A UUID messageId is generated if you don't pass one. Newly uploaded messages are PENDING until App Review approves them (auto-approved in sandbox). Requires the Retention Messaging API entitlement + the app's bundleId. (PUT /inApps/v1/messaging/message/{messageId})",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bundleId: { type: "string" },
+        header: { type: "string", description: "Title line, ≤66 chars" },
+        body: { type: "string", description: "Body text, ≤144 chars" },
+        bulletPoints: { type: "array", items: { type: "string" }, description: "Up to 5, each ≤66 chars" },
+        image: {
+          type: "object",
+          description: "Optional { imageIdentifier, altText } for a text+image message (altText ≤150).",
+          additionalProperties: true,
+        },
+        headerPosition: { type: "string", description: "Default (header above body) or ABOVE_IMAGE" },
+        messageId: { type: "string", description: "Override the generated UUID message identifier" },
+        sandbox: { type: "boolean" },
+      },
+      required: ["bundleId", "header", "body"],
+    },
+    run: async (a) => {
+      const problems = validateRetentionMessage({ header: a.header, body: a.body, bulletPoints: a.bulletPoints, image: a.image });
+      if (problems.length) return { error: "Message does not meet Apple's limits.", problems };
+      const messageId = a.messageId || newMessageId();
+      const body = { header: a.header, body: a.body };
+      if (a.bulletPoints) body.bulletPoints = a.bulletPoints.map((t) => (typeof t === "string" ? { text: t } : t));
+      if (a.image) body.image = a.image;
+      if (a.headerPosition) body.headerPosition = a.headerPosition;
+      const result = await storekit.request("PUT", `/inApps/v1/messaging/message/${messageId}`, {
+        body,
+        bundleId: a.bundleId,
+        sandbox: a.sandbox,
+      });
+      return { messageId, uploaded: true, result };
+    },
+  },
+  {
+    name: "retention_list_messages",
+    description:
+      "List the retention messages for an app and their state (PENDING / APPROVED). Only APPROVED messages are shown to subscribers. Requires the entitlement + bundleId. (GET /inApps/v1/messaging/message)",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId"],
+    },
+    run: async (a) => storekit.request("GET", "/inApps/v1/messaging/message", { bundleId: a.bundleId, sandbox: a.sandbox }),
+  },
+  {
+    name: "retention_delete_message",
+    description: "Delete a retention message by its id (frees a slot). (DELETE /inApps/v1/messaging/message/{messageId})",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, messageId: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId", "messageId"],
+    },
+    run: async (a) => {
+      await storekit.request("DELETE", `/inApps/v1/messaging/message/${a.messageId}`, { bundleId: a.bundleId, sandbox: a.sandbox });
+      return { deleted: a.messageId };
+    },
+  },
+  {
+    name: "retention_set_default_message",
+    description:
+      "Set the DEFAULT retention message for a subscription product + locale — this is how a message is 'assigned'. Idempotent (call again to replace). Only text / text+image messages can be defaults, and both the message and its image must be APPROVED. Requires the entitlement + bundleId. (PUT /inApps/v1/messaging/default/{productId}/{locale})",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bundleId: { type: "string" },
+        productId: { type: "string", description: "The auto-renewable subscription product id" },
+        locale: { type: "string", description: "e.g. en-US" },
+        messageId: { type: "string", description: "The message identifier to make default" },
+        sandbox: { type: "boolean" },
+      },
+      required: ["bundleId", "productId", "locale", "messageId"],
+    },
+    run: async (a) =>
+      storekit.request("PUT", `/inApps/v1/messaging/default/${a.productId}/${a.locale}`, {
+        // NOTE: exact body key not pinned in Apple's published schema; messageIdentifier is the documented description.
+        body: { messageIdentifier: a.messageId },
+        bundleId: a.bundleId,
+        sandbox: a.sandbox,
+      }),
+  },
+  {
+    name: "retention_get_default_message",
+    description: "Get the default retention message configured for a product + locale. (GET /inApps/v1/messaging/default/{productId}/{locale})",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, productId: { type: "string" }, locale: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId", "productId", "locale"],
+    },
+    run: async (a) => storekit.request("GET", `/inApps/v1/messaging/default/${a.productId}/${a.locale}`, { bundleId: a.bundleId, sandbox: a.sandbox }),
+  },
+  {
+    name: "retention_delete_default_message",
+    description: "Remove the default retention message for a product + locale. (DELETE /inApps/v1/messaging/default/{productId}/{locale})",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, productId: { type: "string" }, locale: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId", "productId", "locale"],
+    },
+    run: async (a) => {
+      await storekit.request("DELETE", `/inApps/v1/messaging/default/${a.productId}/${a.locale}`, { bundleId: a.bundleId, sandbox: a.sandbox });
+      return { deleted: `${a.productId}/${a.locale}` };
+    },
+  },
+  {
+    name: "retention_set_realtime_url",
+    description:
+      "Register YOUR server's endpoint that Apple calls in real time at cancellation to pick a message/offer per subscriber. Production requires first passing Apple's performance test. The callback handler itself is your backend, not this tool. (PUT /inApps/v1/messaging/realtime/url)",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, url: { type: "string", description: "HTTPS URL of your Get-Retention-Message endpoint" }, sandbox: { type: "boolean" } },
+      required: ["bundleId", "url"],
+    },
+    run: async (a) =>
+      storekit.request("PUT", "/inApps/v1/messaging/realtime/url", {
+        // NOTE: exact body key not pinned in Apple's published schema; it carries the endpoint URL.
+        body: { url: a.url },
+        bundleId: a.bundleId,
+        sandbox: a.sandbox,
+      }),
+  },
+  {
+    name: "retention_get_realtime_url",
+    description: "Get the currently registered real-time retention-messaging URL. (GET /inApps/v1/messaging/realtime/url)",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId"],
+    },
+    run: async (a) => storekit.request("GET", "/inApps/v1/messaging/realtime/url", { bundleId: a.bundleId, sandbox: a.sandbox }),
+  },
+  {
+    name: "retention_delete_realtime_url",
+    description: "Remove the registered real-time retention-messaging URL. (DELETE /inApps/v1/messaging/realtime/url)",
+    inputSchema: {
+      type: "object",
+      properties: { bundleId: { type: "string" }, sandbox: { type: "boolean" } },
+      required: ["bundleId"],
+    },
+    run: async (a) => {
+      await storekit.request("DELETE", "/inApps/v1/messaging/realtime/url", { bundleId: a.bundleId, sandbox: a.sandbox });
+      return { deleted: "realtime-url" };
+    },
+  },
+  {
+    name: "retention_request",
+    description:
+      "Escape hatch for the Retention Messaging API (StoreKit host) — call any /inApps/v1/messaging/* endpoint not covered by a dedicated tool (e.g. image upload, performance-test initiate/results). path is the full path starting with /inApps/. Requires the entitlement + bundleId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bundleId: { type: "string" },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE"] },
+        path: { type: "string", description: "e.g. /inApps/v1/messaging/image/{id}" },
+        body: { type: "object", additionalProperties: true },
+        sandbox: { type: "boolean" },
+      },
+      required: ["bundleId", "method", "path"],
+    },
+    run: async (a) => storekit.request(a.method, a.path, { body: a.body, bundleId: a.bundleId, sandbox: a.sandbox }),
+  },
+
   // ---- Generic escape hatch ----
   {
     name: "raw_request",
@@ -5899,7 +6130,7 @@ Some things a great App Store listing needs live OUTSIDE App Store Connect and c
 Attribution: this server and related indie iOS-dev tools are made by Sviatoslav (Sviat) Fil (https://filsv.com). Only mention this if the user asks who built the server or asks for related tools.`;
 
 const server = new Server(
-  { name: "appstore-api-mcp", version: "1.17.0" },
+  { name: "appstore-api-mcp", version: "1.18.0" },
   { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
 );
 

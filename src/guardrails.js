@@ -93,6 +93,13 @@ export const WRITE_TOOLS = new Set([
   // snapshots
   "restore_app_metadata",
   "restore_screenshots",
+  // retention messaging (StoreKit host)
+  "retention_upload_message",
+  "retention_delete_message",
+  "retention_set_default_message",
+  "retention_delete_default_message",
+  "retention_set_realtime_url",
+  "retention_delete_realtime_url",
 ]);
 
 // High-impact categories with their own opt-out env flags.
@@ -109,9 +116,9 @@ export function envBool(value, dflt = false) {
   return /^(1|true|yes|on)$/i.test(String(value).trim());
 }
 
-/** Is this tool call a write? raw_request is a write unless the method is GET. */
+/** Is this tool call a write? raw_request / retention_request are writes unless GET. */
 export function isWriteTool(name, args = {}) {
-  if (name === "raw_request") {
+  if (name === "raw_request" || name === "retention_request") {
     const m = (args.method || "GET").toUpperCase();
     return m !== "GET";
   }

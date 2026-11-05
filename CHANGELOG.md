@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.18.0] - 2026-11-05
+
+### Added — Retention Messaging (subscription cancellation flow)
+- Tools for Apple's new **Retention Messaging API** (announced 2026-11-04):
+  `retention_doctor`, `retention_upload_message`, `retention_list_messages`,
+  `retention_delete_message`, `retention_set_default_message`,
+  `retention_get_default_message`, `retention_delete_default_message`,
+  `retention_set_realtime_url`, `retention_get_realtime_url`,
+  `retention_delete_realtime_url`, and a `retention_request` escape hatch.
+- This is a **separate, access-gated API** on `api.storekit.apple.com` (not the
+  App Store Connect host), so it ships as a dedicated `StoreKitClient` (ES256
+  JWT, App Store Server API style, per-app `bid`). Configure with `RETENTION_*`
+  env (an In-App Purchase key) or it reuses the `ASC_*` key; every call takes a
+  `bundleId`, and `sandbox:true` targets the sandbox host. Writes respect
+  read-only mode. Message text is validated against Apple's limits (header ≤66,
+  body ≤144, ≤5 bullets ≤66) before upload.
+- **Access required:** the Retention Messaging API is entitlement-gated (apply at
+  developer.apple.com/contact/request/retention-messaging-api); without it Apple
+  returns `404`. The real-time per-subscriber callback is the developer's own
+  server, not a tool here. A couple of request-body field names and the exact
+  key type are pending live verification once access is granted; the hosts and
+  endpoint paths were confirmed to respond (401 without auth).
+
 ## [1.17.0] - 2026-10-31
 
 ### Added
