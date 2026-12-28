@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { importPKCS8, SignJWT } from "jose";
+import { requestBlockReason } from "./guardrails.js";
 
 const BASE_URL = "https://api.appstoreconnect.apple.com";
 
@@ -54,10 +55,12 @@ export class AppStoreConnectClient {
   /**
    * Core request. `path` may be a full URL (e.g. a paging `next` link) or a
    * path relative to the API root, with or without the leading /v1.
+   * Every request carries the bearer token, so a full URL is only accepted for
+   * Apple's own API origin (https, exact host, default port).
    */
   _buildUrl(path, query) {
     let url;
-    if (/^https?:\/\//.test(path)) {
+    if (/^https?:\/\//i.test(path)) {
       url = new URL(path);
     } else {
       const clean = path.startsWith("/") ? path : `/${path}`;
@@ -66,6 +69,10 @@ export class AppStoreConnectClient {
         : `/v1${clean}`;
       url = new URL(BASE_URL + withVersion);
     }
+    if (url.origin !== BASE_URL || url.username || url.password)
+      throw new Error(
+        `Refusing to send App Store Connect credentials to ${url.origin}: only ${BASE_URL} is allowed.`,
+      );
     if (query) {
       for (const [k, v] of Object.entries(query)) {
         if (v === undefined || v === null) continue;
@@ -76,8 +83,10 @@ export class AppStoreConnectClient {
   }
 
   async request(method, path, { query, body, _attempt = 0 } = {}) {
+    const url = this._buildUrl(path, query); // validates the host before a token is minted
+    const blocked = requestBlockReason(method, url.pathname, body);
+    if (blocked) throw new Error(blocked);
     const token = await this._getToken();
-    const url = this._buildUrl(path, query);
     const headers = { Authorization: `Bearer ${token}` };
     let payload;
     if (body !== undefined) {
@@ -184,8 +193,8 @@ export class AppStoreConnectClient {
    * sends JSON instead of gzip — surfaced as a readable Error.
    */
   async getReport(path, query) {
-    const token = await this._getToken();
     const url = this._buildUrl(path, query);
+    const token = await this._getToken();
     const res = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/a-gzip" },

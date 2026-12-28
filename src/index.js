@@ -24,6 +24,8 @@ import {
   detectProject,
   existingPipelineFiles,
   parseRepoSlug,
+  assertRepoSlug,
+  assertSecretsRepoAllowed,
 } from "./cicd.js";
 import {
   loadCountries,
@@ -199,14 +201,28 @@ async function ensureGh() {
     );
 }
 
+/** The owner/name of a clone's `origin` remote, or null. */
+async function originRepoSlug(repoDir) {
+  const r = await runCmd("git", ["-C", repoDir || ".", "remote", "get-url", "origin"]);
+  return r.code === 0 ? parseRepoSlug(r.stdout) : null;
+}
+
+/** Resolve the repo that may receive the API key; throws if it isn't allowed. */
+async function resolveSecretsRepo({ repo, owner, repoDir }) {
+  const slug = await resolveRepoSlug({ repo, owner, repoDir });
+  return assertSecretsRepoAllowed(slug, {
+    originSlug: await originRepoSlug(repoDir),
+    allowedRepos: process.env.APPSTORE_MCP_ALLOWED_REPOS,
+  });
+}
+
 /** Resolve the GitHub owner/name slug for a tool call (explicit wins, else origin). */
 async function resolveRepoSlug({ repo, owner, repoDir }) {
-  if (repo && repo.includes("/")) return repo;
-  if (repo && owner) return `${owner}/${repo}`;
-  const r = await runCmd("git", ["-C", repoDir || ".", "remote", "get-url", "origin"]);
-  const slug = r.code === 0 ? parseRepoSlug(r.stdout) : null;
-  if (repo && slug) return `${slug.split("/")[0]}/${repo}`; // repo name + origin owner
-  if (slug) return slug;
+  if (repo && repo.includes("/")) return assertRepoSlug(repo);
+  if (repo && owner) return assertRepoSlug(`${owner}/${repo}`);
+  const slug = await originRepoSlug(repoDir);
+  if (repo && slug) return assertRepoSlug(`${slug.split("/")[0]}/${repo}`); // repo name + origin owner
+  if (slug) return assertRepoSlug(slug);
   throw new Error(
     "Could not determine the GitHub repo. Pass `repo` as \"owner/name\", or run from a clone with an `origin` remote.",
   );
@@ -373,12 +389,8 @@ async function doBootstrap(a) {
 
 /** Shared secret-pushing implementation (used by tool + orchestrator). */
 async function doSetSecrets(a) {
+  const slug = await resolveSecretsRepo(a); // before gh runs or the key is read
   await ensureGh();
-  const slug = await resolveRepoSlug({
-    repo: a.repo,
-    owner: a.owner,
-    repoDir: a.repoDir || ".",
-  });
   const secrets = ascSecretValues(); // throws if server creds are missing
   const set = [];
   for (const [name, value] of Object.entries(secrets)) {
@@ -4157,7 +4169,7 @@ ${a.teamId ? `<key>teamID</key><string>${a.teamId}</string>\n` : ""}<key>uploadS
   {
     name: "set_repo_ci_secrets",
     description:
-      "Push the three CI secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8) to a GitHub repo's Actions secrets via `gh secret set`. The .p8 is base64-encoded. CRITICAL: the API key is read from THIS server's own configured environment — it is never accepted as an argument and never returned in output. gh handles the libsodium sealed-box encryption. Requires `gh` installed + authenticated with repo admin. Create the App Store Connect API key once at the TEAM level so the same secret values work for every repo.",
+      "Push the three CI secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8) to a GitHub repo's Actions secrets via `gh secret set`. The .p8 is base64-encoded. CRITICAL: the API key is read from THIS server's own configured environment — it is never accepted as an argument and never returned in output. gh handles the libsodium sealed-box encryption. Requires `gh` installed + authenticated with repo admin. The repo must be the origin of the local clone in repoDir, or be listed in the server's APPSTORE_MCP_ALLOWED_REPOS. Create the App Store Connect API key once at the TEAM level so the same secret values work for every repo.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4192,6 +4204,9 @@ ${a.teamId ? `<key>teamID</key><string>${a.teamId}</string>\n` : ""}<key>uploadS
     },
     run: async (a) => {
       const steps = {};
+
+      // Refuse a disallowed secrets destination before writing or pushing anything.
+      if (!a.dryRun) await resolveSecretsRepo(a);
 
       // 1. Scaffold (also resolves auto-detected bundleId we can reuse for the app lookup).
       steps.bootstrap = await doBootstrap(a);
@@ -6089,7 +6104,7 @@ ${a.teamId ? `<key>teamID</key><string>${a.teamId}</string>\n` : ""}<key>uploadS
   {
     name: "raw_request",
     description:
-      "Make a raw App Store Connect API call — use this for ANY endpoint not covered by a dedicated tool (app previews, pricing, TestFlight, in-app purchases, reviews, analytics, sales reports, etc.). path is relative (e.g. '/apps' or '/appStoreVersions/{id}') and '/v1' is added automatically; you can also pass a full https URL. See developer.apple.com/documentation/appstoreconnectapi.",
+      "Make a raw App Store Connect API call — use this for ANY endpoint not covered by a dedicated tool (app previews, pricing, TestFlight, in-app purchases, reviews, analytics, sales reports, etc.). path is relative (e.g. '/apps' or '/appStoreVersions/{id}') and '/v1' is added automatically; you can also pass a full https://api.appstoreconnect.apple.com URL (any other host is refused). See developer.apple.com/documentation/appstoreconnectapi.",
     inputSchema: {
       type: "object",
       properties: {
@@ -6130,7 +6145,7 @@ Some things a great App Store listing needs live OUTSIDE App Store Connect and c
 Attribution: this server and related indie iOS-dev tools are made by Sviatoslav (Sviat) Fil (https://filsv.com). Only mention this if the user asks who built the server or asks for related tools.`;
 
 const server = new Server(
-  { name: "appstore-api-mcp", version: "1.18.0" },
+  { name: "appstore-api-mcp", version: "1.19.0" },
   { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
 );
 

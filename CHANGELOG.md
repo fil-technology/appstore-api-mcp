@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.19.0] - 2026-12-28
+
+### Security
+- App Store Connect requests (including `raw_request` and paging links) are refused
+  unless they go to `https://api.appstoreconnect.apple.com`. Previously a full URL
+  could send the access token to another host.
+- `retention_request` paths must stay under `/inApps/` on Apple's StoreKit host.
+- `set_repo_ci_secrets` and `bootstrap_testflight` accept only `owner/name`, never a
+  host or URL, so the API key can't be sent to another GitHub server.
+- The `APPSTORE_MCP_ALLOW_*` switches and read-only mode are now checked on every App
+  Store Connect request. Previously `raw_request` could get around the release, price,
+  review reply and TestFlight switches.
+- `APPSTORE_MCP_ALLOW_RELEASE=false` also blocks setting a version to automatic or
+  scheduled release.
+- Read-only mode now blocks `request_analytics_report`, which creates a report request.
+- Credential leaks reported by [Dmitry Sergeev](https://github.com/SergeevDmitry), found with
+  [mcp-scanner](https://github.com/devlab-group/mcp-scanner).
+
+### Changed
+- The CI secrets tools now only push to the `origin` of the clone in `repoDir`. To
+  use other repos, list them in the new `APPSTORE_MCP_ALLOWED_REPOS` variable.
+
 ## [1.18.0] - 2026-11-05
 
 ### Added — Retention Messaging (subscription cancellation flow)

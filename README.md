@@ -227,12 +227,13 @@ for shared machines, demos, or CI. Set any of these env vars to lock things down
 | Variable | Effect |
 | --- | --- |
 | `APPSTORE_MCP_READ_ONLY=true` | **Blocks every write** — only reads/reports/audits run |
-| `APPSTORE_MCP_ALLOW_RELEASE=false` | Blocks `release_version` / `set_phased_release` |
-| `APPSTORE_MCP_ALLOW_PRICE_CHANGES=false` | Blocks `set_app_price` |
+| `APPSTORE_MCP_ALLOW_RELEASE=false` | Blocks `release_version` / `set_phased_release`, and setting a version to release automatically |
+| `APPSTORE_MCP_ALLOW_PRICE_CHANGES=false` | Blocks `set_app_price` / `apply_ppp_prices` |
 | `APPSTORE_MCP_ALLOW_REVIEW_REPLIES=false` | Blocks posting public review replies |
 | `APPSTORE_MCP_ALLOW_EXTERNAL_TESTFLIGHT=false` | Blocks `submit_beta_review` |
+| `APPSTORE_MCP_ALLOWED_REPOS=owner/name,…` | Sets the only GitHub repos that may receive the CI secrets (default: the local clone's `origin`) |
 
-Blocked calls return a clear error explaining which flag to change. Run the
+These also apply to `raw_request`. Blocked calls return a clear error explaining which flag to change. Run the
 **`doctor`** tool to see the active mode and verify your whole setup.
 
 > **Reports need a higher-privilege key.** The sales/subscription/finance/analytics
@@ -407,7 +408,7 @@ Edits go to the **draft**; they go public only after you submit and Apple approv
 ## Security
 
 - Your API key is **powerful** — it can rewrite your live store listings. Treat it like a password.
-- Credentials are read from env vars and used **only** to talk to Apple directly. Nothing is sent anywhere else.
+- Credentials are read from env vars and used to talk to Apple directly; they are never attached to requests to any other host. The one exception is `set_repo_ci_secrets` / `bootstrap_testflight`, which store the key as Actions secrets in **your own** GitHub repo when you ask for it.
 - **Never commit your `.p8` or credentials.** This repo's `.gitignore` and npm `files` whitelist are set up to prevent that.
 - Use a **dedicated, least-privilege key** (App Manager), and revoke it anytime in App Store Connect.
 

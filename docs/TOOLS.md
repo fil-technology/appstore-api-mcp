@@ -534,10 +534,14 @@ clear error):
 | Variable | Effect |
 | --- | --- |
 | `APPSTORE_MCP_READ_ONLY=true` | block all writes |
-| `APPSTORE_MCP_ALLOW_RELEASE=false` | block `release_version` / `set_phased_release` |
+| `APPSTORE_MCP_ALLOW_RELEASE=false` | block `release_version` / `set_phased_release`, and setting a version to release automatically |
 | `APPSTORE_MCP_ALLOW_PRICE_CHANGES=false` | block `set_app_price` / `apply_ppp_prices` |
 | `APPSTORE_MCP_ALLOW_REVIEW_REPLIES=false` | block public review replies |
 | `APPSTORE_MCP_ALLOW_EXTERNAL_TESTFLIGHT=false` | block `submit_beta_review` |
+| `APPSTORE_MCP_ALLOWED_REPOS=owner/name,…` | set the only GitHub repos that may receive the CI secrets (default: the local clone's `origin`) |
+
+The switches are checked on every App Store Connect request, so they also apply to
+`raw_request`.
 
 ## Recipes & aggregators (read-only)
 
@@ -701,6 +705,8 @@ Push `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (base64) to the repo's Actions
 secrets via `gh secret set` (values piped over stdin; `gh` does the libsodium
 sealed-box encryption). Key material is read from this server's env, never echoed.
 - `repo` (`owner/name`), `owner`, `repoDir` (derive `owner/name` from `origin`)
+- The repo must be the `origin` of the clone in `repoDir`, or be listed in
+  `APPSTORE_MCP_ALLOWED_REPOS`. Hosts and URLs in `repo`/`owner` are refused.
 
 ### bootstrap_testflight
 One-call orchestrator: `ensure_asc_app` → `bootstrap_ios_cicd` → `set_repo_ci_secrets`.
@@ -749,7 +755,8 @@ analytics, sales & finance reports, etc.
 
 - `method` **(required)** — `GET` | `POST` | `PATCH` | `DELETE`
 - `path` **(required)** — relative (e.g. `/apps` or `/appStoreVersions/{id}`; `/v1`
-  is prepended automatically) or a full `https://…` URL (e.g. a paging `next` link)
+  is prepended automatically) or a full `https://api.appstoreconnect.apple.com/…` URL (e.g. a paging `next`
+  link). Any other host is refused.
 - `query` — flat object of query params
 - `body` — JSON request body for POST/PATCH
 

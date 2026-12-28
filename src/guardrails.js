@@ -63,6 +63,8 @@ export const WRITE_TOOLS = new Set([
   "revoke_certificate",
   "create_profile",
   "delete_profile",
+  // analytics (creates a report request at Apple)
+  "request_analytics_report",
   // submission / release
   "submit_for_review",
   "release_version",
@@ -110,6 +112,40 @@ export const CATEGORY_TOOLS = {
   EXTERNAL_TESTFLIGHT: new Set(["submit_beta_review"]),
 };
 
+// The opt-out flag for each category, plus the App Store Connect resources that
+// do the same thing at the API level (so no other tool can reach them).
+const GATES = [
+  {
+    category: "RELEASE",
+    flag: "APPSTORE_MCP_ALLOW_RELEASE",
+    label: "releasing a version",
+    resources: ["appStoreVersionReleaseRequests", "appStoreVersionPhasedReleases", "endAppAvailabilityPreOrders"],
+  },
+  {
+    category: "PRICE_CHANGES",
+    flag: "APPSTORE_MCP_ALLOW_PRICE_CHANGES",
+    label: "changing prices",
+    resources: ["appPriceSchedules", "appPrices", "inAppPurchasePriceSchedules", "inAppPurchasePrices", "subscriptionPrices"],
+  },
+  {
+    category: "REVIEW_REPLIES",
+    flag: "APPSTORE_MCP_ALLOW_REVIEW_REPLIES",
+    label: "posting public review replies",
+    resources: ["customerReviewResponses"],
+  },
+  {
+    category: "EXTERNAL_TESTFLIGHT",
+    flag: "APPSTORE_MCP_ALLOW_EXTERNAL_TESTFLIGHT",
+    label: "submitting external TestFlight review",
+    resources: ["betaAppReviewSubmissions"],
+  },
+];
+
+const READ_ONLY_REASON =
+  "Blocked: the server is in READ-ONLY mode (APPSTORE_MCP_READ_ONLY=true). Unset it to allow writes.";
+const gateReason = ({ label, flag }) =>
+  `Blocked: ${label} is disabled (${flag}=false). Set ${flag}=true to allow it.`;
+
 /** Parse an env var as a boolean, with a default when unset/blank. */
 export function envBool(value, dflt = false) {
   if (value === undefined || value === null || value === "") return dflt;
@@ -132,18 +168,61 @@ export function isWriteTool(name, args = {}) {
 export function writeBlockReason(name, args = {}, env = process.env) {
   if (!isWriteTool(name, args)) return null;
   if (envBool(env.APPSTORE_MCP_READ_ONLY)) {
-    return "Blocked: the server is in READ-ONLY mode (APPSTORE_MCP_READ_ONLY=true). Unset it to allow writes.";
+    return READ_ONLY_REASON;
   }
-  const gates = [
-    ["RELEASE", "APPSTORE_MCP_ALLOW_RELEASE", "releasing a version"],
-    ["PRICE_CHANGES", "APPSTORE_MCP_ALLOW_PRICE_CHANGES", "changing prices"],
-    ["REVIEW_REPLIES", "APPSTORE_MCP_ALLOW_REVIEW_REPLIES", "posting public review replies"],
-    ["EXTERNAL_TESTFLIGHT", "APPSTORE_MCP_ALLOW_EXTERNAL_TESTFLIGHT", "submitting external TestFlight review"],
-  ];
-  for (const [cat, flag, label] of gates) {
-    if (CATEGORY_TOOLS[cat].has(name) && envBool(env[flag], true) === false) {
-      return `Blocked: ${label} is disabled (${flag}=false). Set ${flag}=true to allow it.`;
+  for (const gate of GATES) {
+    if (CATEGORY_TOOLS[gate.category].has(name) && envBool(env[gate.flag], true) === false) {
+      return gateReason(gate);
     }
+  }
+  return null;
+}
+
+/** Every object nested anywhere in a JSON value, including the value itself. */
+function* objectsIn(value) {
+  if (!value || typeof value !== "object") return;
+  yield value;
+  for (const child of Object.values(value)) yield* objectsIn(child);
+}
+
+/** Path segments, percent-decoded and lowercased. */
+function pathSegments(pathname) {
+  return pathname.split("/").map((s) => {
+    try {
+      return decodeURIComponent(s).toLowerCase();
+    } catch {
+      return s.toLowerCase();
+    }
+  });
+}
+
+/**
+ * Like writeBlockReason, but for the App Store Connect request actually being
+ * sent. The client checks every request with this, so the switches also hold for
+ * raw_request and for any tool missing from the lists above. `pathname` must come
+ * from the parsed URL (dot segments already resolved).
+ */
+export function requestBlockReason(method, pathname, body, env = process.env) {
+  if (/^(GET|HEAD)$/i.test(method || "GET")) return null;
+  if (envBool(env.APPSTORE_MCP_READ_ONLY)) return READ_ONLY_REASON;
+
+  // JSON:API names a resource in the path or as a `type` in the body (`included`
+  // can create prices through another resource's endpoint), so look at both.
+  const objects = [...objectsIn(body)];
+  const named = new Set([
+    ...pathSegments(pathname),
+    ...objects.map((o) => o.type).filter((t) => typeof t === "string").map((t) => t.toLowerCase()),
+  ]);
+  for (const gate of GATES) {
+    if (envBool(env[gate.flag], true) !== false) continue;
+    if (gate.resources.some((r) => named.has(r.toLowerCase()))) return gateReason(gate);
+    // Automatic or scheduled release goes live with no further call.
+    if (
+      gate.category === "RELEASE" &&
+      named.has("appstoreversions") &&
+      objects.some((o) => (o.releaseType && o.releaseType !== "MANUAL") || o.earliestReleaseDate)
+    )
+      return `${gateReason(gate)} Only releaseType MANUAL can be set while it is off.`;
   }
   return null;
 }

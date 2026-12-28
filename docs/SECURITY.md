@@ -20,6 +20,17 @@ an agent tries. Set env vars to enforce it:
   `..._ALLOW_REVIEW_REPLIES=false`, `..._ALLOW_EXTERNAL_TESTFLIGHT=false` — block
   individual high-impact categories.
 
+The switches are checked on every App Store Connect request, so they also apply to
+`raw_request`. What they don't cover:
+
+- `ALLOW_RELEASE=false` stops release requests, phased rollouts, and switching a
+  version to automatic or scheduled release. It doesn't stop submitting for review,
+  so a version **already** set to release automatically still goes live once approved.
+- `ALLOW_PRICE_CHANGES=false` covers app, in-app purchase and subscription prices, not
+  discounts such as subscription offer codes.
+- Read-only mode also blocks `request_analytics_report`, because it creates a report
+  request at Apple. Reports that were already requested can still be read.
+
 Blocked calls return a clear error. This turns "the agent should ask" into "the
 tool cannot do it." Run `doctor` to see the active mode.
 
@@ -34,9 +45,14 @@ tool cannot do it." Run `doctor` to see the active mode.
 ## Where credentials live
 
 - Credentials are read from **environment variables** at startup.
-- They are used **only** to mint a short-lived (≤20 min) JWT and call
-  `api.appstoreconnect.apple.com` **directly**. Nothing is proxied through any
-  third party, and nothing is logged to disk by this server.
+- They are used to mint a short-lived (≤20 min) JWT and call
+  `api.appstoreconnect.apple.com` (or Apple's StoreKit hosts, for the
+  `retention_*` tools) **directly**. They are never attached to requests to any
+  other host, and never logged to disk by this server.
+- **One exception:** `set_repo_ci_secrets` and `bootstrap_testflight` store the API
+  key as GitHub Actions secrets, via the `gh` CLI. They only accept the `origin` of
+  the local clone, or, if you set `APPSTORE_MCP_ALLOWED_REPOS=owner/name,…`, only the
+  repos on that list.
 - The JWT is held in memory and regenerated as needed.
 
 ## Never commit secrets

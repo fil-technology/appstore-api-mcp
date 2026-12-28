@@ -479,3 +479,39 @@ export function parseRepoSlug(remoteUrl) {
   if (m) return `${m[1]}/${m[2]}`;
   return null;
 }
+
+/**
+ * Return `slug` if it is exactly "owner/name", else throw. The GitHub CLI also
+ * accepts HOST/OWNER/REPO and URLs, which would send secrets to another host.
+ */
+export function assertRepoSlug(slug) {
+  const parts = typeof slug === "string" ? slug.split("/") : [];
+  const ok =
+    parts.length === 2 &&
+    parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== "." && p !== "..");
+  if (!ok)
+    throw new Error(
+      `Invalid GitHub repo ${JSON.stringify(slug)}: expected exactly "owner/name" (no host or URL).`,
+    );
+  return slug;
+}
+
+/**
+ * Decide whether the API key may be pushed to `slug`; throws if not.
+ * With an allow-list (APPSTORE_MCP_ALLOWED_REPOS, comma-separated owner/name)
+ * only listed repos pass. Without one, the repo must be the clone's own origin.
+ */
+export function assertSecretsRepoAllowed(slug, { originSlug, allowedRepos } = {}) {
+  assertRepoSlug(slug);
+  const want = slug.toLowerCase(); // GitHub slugs are case-insensitive
+  if (allowedRepos && allowedRepos.trim()) {
+    const allowed = allowedRepos.split(",").map((r) => r.trim().toLowerCase());
+    if (allowed.includes(want)) return slug;
+    throw new Error(`Refusing to push API key secrets to ${slug}: it is not listed in APPSTORE_MCP_ALLOWED_REPOS.`);
+  }
+  if (originSlug && originSlug.toLowerCase() === want) return slug;
+  throw new Error(
+    `Refusing to push API key secrets to ${slug}: it does not match the clone's origin (${originSlug || "none found"}). ` +
+      "Pass repoDir for a local clone of that repo, or have the server's owner set APPSTORE_MCP_ALLOWED_REPOS=owner/name.",
+  );
+}

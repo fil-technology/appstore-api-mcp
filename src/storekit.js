@@ -18,6 +18,20 @@ export const STOREKIT_HOSTS = {
   sandbox: "https://api.storekit-sandbox.apple.com",
 };
 
+/**
+ * Resolve `path` against a StoreKit host, refusing anything that would send the
+ * bearer token elsewhere. Checked on the parsed URL, so host-suffix tricks
+ * (".evil.com/x", "@evil.com/x") and dot segments ("/inApps/../x") are caught.
+ */
+export function buildStoreKitUrl(host, path) {
+  if (typeof path !== "string" || !path.startsWith("/inApps/"))
+    throw new Error("Retention Messaging API path must start with /inApps/.");
+  const url = new URL(path, host);
+  if (url.origin !== host || !url.pathname.startsWith("/inApps/"))
+    throw new Error("Retention Messaging API path must stay under /inApps/ on Apple's StoreKit host.");
+  return url;
+}
+
 export class StoreKitClient {
   constructor({ keyId, issuerId, privateKey, privateKeyBase64, privateKeyPath, bundleId } = {}) {
     this.keyId = keyId;
@@ -63,6 +77,7 @@ export class StoreKitClient {
    */
   async request(method, path, { body, bundleId, sandbox } = {}) {
     const host = sandbox ? STOREKIT_HOSTS.sandbox : STOREKIT_HOSTS.production;
+    const url = buildStoreKitUrl(host, path);
     const token = await this._token(bundleId);
     const headers = { Authorization: `Bearer ${token}` };
     let payload;
@@ -70,7 +85,7 @@ export class StoreKitClient {
       headers["Content-Type"] = "application/json";
       payload = JSON.stringify(body);
     }
-    const res = await fetch(host + path, { method, headers, body: payload });
+    const res = await fetch(url, { method, headers, body: payload });
     const text = await res.text();
     let data = null;
     if (text) {
